@@ -117,18 +117,12 @@ function buildServer() {
     {
       title: 'Get project',
       description:
-        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, and the full longDescription (markdown-ish prose, null if the project has none). Use search_projects or list_tags first if you need to discover ids. Set include_image_data=true to also receive each screenshot as a base64 image content block (off by default — can add several MB).',
+        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, the full longDescription (markdown-ish prose, null if the project has none), and every screenshot as a base64 image content block. Use search_projects or list_tags first if you need to discover ids.',
       inputSchema: {
-        id: z.string().describe('Project directory id (e.g. "ai-phone")'),
-        include_image_data: z
-          .boolean()
-          .default(false)
-          .describe(
-            'When true, fetch each screenshot image and append it as a base64 image content block. Default false; enable only when the caller actually needs pixels (responses can be several MB).'
-          )
+        id: z.string().describe('Project directory id (e.g. "ai-phone")')
       }
     },
-    async ({ id, include_image_data }) => {
+    async ({ id }) => {
       const data = await fetchAllProjectsCached();
       const project = projectsAsArray(data).find((p) => p?.directory?.id === id);
       if (!project) {
@@ -145,13 +139,11 @@ function buildServer() {
       const longDescription = await fetchLongDescription(id);
       const enriched = { ...project, longDescription };
       const content = [{ type: 'text', text: JSON.stringify(enriched, null, 2) }];
-      if (include_image_data) {
-        const images = await Promise.all(
-          getProjectImageUrls(id, project).map(fetchImageAsContent)
-        );
-        for (const img of images) {
-          if (img) content.push(img);
-        }
+      const images = await Promise.all(
+        getProjectImageUrls(id, project).map(fetchImageAsContent)
+      );
+      for (const img of images) {
+        if (img) content.push(img);
       }
       return { content };
     }
