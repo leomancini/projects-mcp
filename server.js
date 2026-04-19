@@ -1,13 +1,170 @@
 import express from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+const PROJECTS_API = 'https://leomancini.net/site/controllers/getProjectsList.php';
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+let cachedAll = null;
+let cachedAllAt = 0;
+
+async function fetchProjects(searchQuery) {
+  const url = new URL(PROJECTS_API);
+  if (searchQuery) url.searchParams.set('search', searchQuery);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Upstream returned ${res.status}`);
+  return res.json();
+}
+
+async function fetchAllProjectsCached() {
+  const now = Date.now();
+  if (cachedAll && now - cachedAllAt < CACHE_TTL_MS) return cachedAll;
+  cachedAll = await fetchProjects('');
+  cachedAllAt = now;
+  return cachedAll;
+}
+
+function toArray(maybeArrayOrObject) {
+  if (!maybeArrayOrObject) return [];
+  if (Array.isArray(maybeArrayOrObject)) return maybeArrayOrObject;
+  if (typeof maybeArrayOrObject === 'object') return Object.values(maybeArrayOrObject);
+  return [];
+}
+
+function projectsAsArray(payload) {
+  return toArray(payload?.projects);
+}
+
+function buildServer() {
+  const server = new McpServer({
+    name: 'projects-mcp',
+    version: '1.0.0'
+  });
+
+  server.registerTool(
+    'search_projects',
+    {
+      title: 'Search projects',
+      description:
+        "Search Leo Mancini's projects by free-text terms, tags, and/or year ranges. Query syntax (space-separated): plain words match name/description/credits/links; #tag filters by tag (all-required); 2024 or 2020-2024 filters by year. Empty query returns every project. Returns full project metadata (manifest, files, tags, links).",
+      inputSchema: {
+        query: z
+          .string()
+          .default('')
+          .describe(
+            'Search query (e.g. "ai #github 2024-2025"). Empty string returns all projects.'
+          )
+      }
+    },
+    async ({ query }) => {
+      const data = await fetchProjects(query ?? '');
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
+
+  server.registerTool(
+    'get_project',
+    {
+      title: 'Get project',
+      description:
+        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, and image URLs. Use search_projects or list_tags first if you need to discover ids.',
+      inputSchema: {
+        id: z.string().describe('Project directory id (e.g. "ai-phone")')
+      }
+    },
+    async ({ id }) => {
+      const data = await fetchAllProjectsCached();
+      const project = projectsAsArray(data).find((p) => p?.directory?.id === id);
+      if (!project) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `No project found with id "${id}". Try search_projects to discover valid ids.`
+            }
+          ],
+          isError: true
+        };
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(project, null, 2) }]
+      };
+    }
+  );
+
+  server.registerTool(
+    'list_tags',
+    {
+      title: 'List all tags',
+      description:
+        'List every unique tag across all projects with a count of how many projects use each tag, sorted by frequency. Use the tag values with #tag in search_projects.',
+      inputSchema: {}
+    },
+    async () => {
+      const data = await fetchAllProjectsCached();
+      const counts = new Map();
+      for (const project of projectsAsArray(data)) {
+        for (const tag of toArray(project?.manifest?.tags)) {
+          counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        }
+      }
+      const sorted = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([tag, count]) => ({ tag, count }));
+      return {
+        content: [{ type: 'text', text: JSON.stringify(sorted, null, 2) }]
+      };
+    }
+  );
+
+  return server;
+}
 
 const app = express();
+app.use(express.json({ limit: '4mb' }));
+
+async function handleMcp(req, res) {
+  try {
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined
+    });
+    res.on('close', () => {
+      transport.close();
+    });
+    const server = buildServer();
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (err) {
+    console.error('MCP request error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal error' },
+        id: null
+      });
+    }
+  }
+}
+
+app.post('/mcp', handleMcp);
+app.get('/mcp', handleMcp);
+app.delete('/mcp', handleMcp);
+
+app.get('/', (_req, res) => {
+  res.json({
+    name: 'Projects MCP',
+    description: "MCP server exposing Leo Mancini's projects portfolio.",
+    endpoint: '/mcp',
+    transport: 'streamable-http',
+    tools: ['search_projects', 'get_project', 'list_tags'],
+    upstream: PROJECTS_API
+  });
+});
+
 const port = 3131;
-
-app.get('/', (req, res) => {
-  res.send('Hello world!');
-});
-
 app.listen(port, () => {
-  console.log(`Server is running at http://localhost:${port}`);
+  console.log(`Projects MCP server running at http://localhost:${port}`);
 });
-
