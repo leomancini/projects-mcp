@@ -4,6 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 
 const PROJECTS_API = 'https://leomancini.net/site/controllers/getProjectsList.php';
+const PROJECTS_BASE = 'https://leomancini.net/projects';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 let cachedAll = null;
@@ -34,6 +35,12 @@ function toArray(maybeArrayOrObject) {
 
 function projectsAsArray(payload) {
   return toArray(payload?.projects);
+}
+
+async function fetchLongDescription(id) {
+  const res = await fetch(`${PROJECTS_BASE}/${encodeURIComponent(id)}/longDescription.txt`);
+  if (!res.ok) return null;
+  return (await res.text()).trim() || null;
 }
 
 function buildServer() {
@@ -70,7 +77,7 @@ function buildServer() {
     {
       title: 'Get project',
       description:
-        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, and image URLs. Use search_projects or list_tags first if you need to discover ids.',
+        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, and the full longDescription (markdown-ish prose, null if the project has none). Use search_projects or list_tags first if you need to discover ids.',
       inputSchema: {
         id: z.string().describe('Project directory id (e.g. "ai-phone")')
       }
@@ -89,8 +96,10 @@ function buildServer() {
           isError: true
         };
       }
+      const longDescription = await fetchLongDescription(id);
+      const enriched = { ...project, longDescription };
       return {
-        content: [{ type: 'text', text: JSON.stringify(project, null, 2) }]
+        content: [{ type: 'text', text: JSON.stringify(enriched, null, 2) }]
       };
     }
   );
