@@ -43,6 +43,46 @@ async function fetchLongDescription(id) {
   return (await res.text()).trim() || null;
 }
 
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+const EXT_TO_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp'
+};
+
+function getProjectImageUrls(id, project) {
+  const screenshots = toArray(project?.files?.screenshots);
+  const urls = [];
+  for (const filename of screenshots) {
+    if (typeof filename !== 'string') continue;
+    const ext = filename.split('.').pop()?.toLowerCase();
+    if (ext && IMAGE_EXTENSIONS.has(ext)) {
+      urls.push({
+        url: `${PROJECTS_BASE}/${encodeURIComponent(id)}/screenshots/${encodeURIComponent(filename)}`,
+        mimeType: EXT_TO_MIME[ext]
+      });
+    }
+  }
+  return urls;
+}
+
+async function fetchImageAsContent({ url, mimeType }) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return {
+      type: 'image',
+      data: buf.toString('base64'),
+      mimeType: res.headers.get('content-type') || mimeType
+    };
+  } catch {
+    return null;
+  }
+}
+
 function buildServer() {
   const server = new McpServer({
     name: 'projects-mcp',
@@ -77,12 +117,18 @@ function buildServer() {
     {
       title: 'Get project',
       description:
-        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, and the full longDescription (markdown-ish prose, null if the project has none). Use search_projects or list_tags first if you need to discover ids.',
+        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, and the full longDescription (markdown-ish prose, null if the project has none). Use search_projects or list_tags first if you need to discover ids. Set include_image_data=true to also receive each screenshot as a base64 image content block (off by default — can add several MB).',
       inputSchema: {
-        id: z.string().describe('Project directory id (e.g. "ai-phone")')
+        id: z.string().describe('Project directory id (e.g. "ai-phone")'),
+        include_image_data: z
+          .boolean()
+          .default(false)
+          .describe(
+            'When true, fetch each screenshot image and append it as a base64 image content block. Default false; enable only when the caller actually needs pixels (responses can be several MB).'
+          )
       }
     },
-    async ({ id }) => {
+    async ({ id, include_image_data }) => {
       const data = await fetchAllProjectsCached();
       const project = projectsAsArray(data).find((p) => p?.directory?.id === id);
       if (!project) {
@@ -98,9 +144,16 @@ function buildServer() {
       }
       const longDescription = await fetchLongDescription(id);
       const enriched = { ...project, longDescription };
-      return {
-        content: [{ type: 'text', text: JSON.stringify(enriched, null, 2) }]
-      };
+      const content = [{ type: 'text', text: JSON.stringify(enriched, null, 2) }];
+      if (include_image_data) {
+        const images = await Promise.all(
+          getProjectImageUrls(id, project).map(fetchImageAsContent)
+        );
+        for (const img of images) {
+          if (img) content.push(img);
+        }
+      }
+      return { content };
     }
   );
 
