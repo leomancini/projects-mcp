@@ -1,0 +1,10 @@
+{
+  "service_id": "projects-mcp",
+  "service_name": "Projects MCP",
+  "domain": "https://projects-mcp.noshado.ws",
+  "host": "localhost",
+  "port": "3131",
+  "author": "leo",
+  "anthropic": false,
+  "created_on": "Sat Apr 18 09:27:06 PM EDT 2026"
+}
