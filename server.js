@@ -52,6 +52,25 @@ const EXT_TO_MIME = {
   webp: 'image/webp'
 };
 
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'webm']);
+
+// Public, directly fetchable URLs for every screenshot/video in a project.
+function getProjectMedia(id, project) {
+  const media = [];
+  for (const filename of toArray(project?.files?.screenshots)) {
+    if (typeof filename !== 'string') continue;
+    const ext = filename.split('.').pop()?.toLowerCase();
+    const type = IMAGE_EXTENSIONS.has(ext) ? 'image' : VIDEO_EXTENSIONS.has(ext) ? 'video' : null;
+    if (!type) continue;
+    media.push({
+      filename,
+      type,
+      url: `${PROJECTS_BASE}/${encodeURIComponent(id)}/screenshots/${encodeURIComponent(filename)}`
+    });
+  }
+  return media;
+}
+
 function getProjectImageUrls(id, project) {
   const screenshots = toArray(project?.files?.screenshots);
   const urls = [];
@@ -117,7 +136,7 @@ function buildServer() {
     {
       title: 'Get project',
       description:
-        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, image URLs, the full longDescription (markdown-ish prose, null if the project has none), and every screenshot as a base64 image content block. Use search_projects or list_tags first if you need to discover ids.',
+        'Get full info for one project by its directory id (e.g. "ai-phone"). Returns the project manifest, files, tags, links, the full longDescription (markdown-ish prose, null if the project has none), and a media[] list with the public, full-resolution URL of every screenshot and video (use these URLs when you need the actual file, e.g. to download or post it). Every screenshot is also attached as a base64 image content block, in media[] order, for previewing only. Use search_projects or list_tags first if you need to discover ids.',
       inputSchema: {
         id: z.string().describe('Project directory id (e.g. "ai-phone")')
       }
@@ -137,7 +156,7 @@ function buildServer() {
         };
       }
       const longDescription = await fetchLongDescription(id);
-      const enriched = { ...project, longDescription };
+      const enriched = { ...project, longDescription, media: getProjectMedia(id, project) };
       const content = [{ type: 'text', text: JSON.stringify(enriched, null, 2) }];
       const images = await Promise.all(
         getProjectImageUrls(id, project).map(fetchImageAsContent)
